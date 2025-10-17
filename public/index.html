@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Basit Sesli Sohbet</title>
+  <style>
+    body { font-family: Arial, sans-serif; padding: 12px; }
+    #peers { margin-top: 12px; }
+    .peer { margin: 6px 0; }
+    button { padding: 8px 12px; }
+  </style>
+</head>
+<body>
+  <h2>Basit Sesli Sohbet</h2>
+  <button id="connectBtn">Bağlan</button>
+  <span id="myId"></span>
+  <div id="peers"><h3>Katılımcılar</h3><div id="peerList"></div></div>
+
+  <script>
+    const connectBtn = document.getElementById('connectBtn');
+    const myIdSpan = document.getElementById('myId');
+    const peerListDiv = document.getElementById('peerList');
+    let localStream = null;
+    let pcMap = {};
+    let myId = null;
+    let ws = null;
+
+    connectBtn.onclick = async () => {
+      if (ws) return alert('Zaten bağlısın.');
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (e) {
+        return alert('Mikrofon izni gerekiyor.');
+      }
+      const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+      ws = new WebSocket(url);
+
+      ws.onmessage = async (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === 'id') {
+          myId = msg.id;
+          myIdSpan.textContent = ' (ID: ' + myId + ')';
+        } else if (msg.type === 'participants') {
+          msg.participants.forEach(pid => createOffer(pid));
+          refreshPeerList(msg.participants);
+        } else if (msg.type === 'new-peer') {
+          refreshPeerList([...Object.keys(pcMap), msg.id]);
+        } else if (msg.type === 'peer-left') {
+          removePeer(msg.id);
+        } else if (msg.from) {
+          handleSignalingMessage(msg.from, msg.type, msg.payload);
+        }
+      };
+    };
+
+    function sendTo(to, type, payload) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ to, type, payload }));
+    }
+
+    function refreshPeerList(ids) {
+      peerListDiv.innerHTML = '';
+      ids.forEach(id => {
+        const div = document.createElement('div');
+        div.className = 'peer';
+        div.id = 'peer-' + id;
+        div.textContent = 'ID: ' + id + ' ';
+        const btn = document.createElement('button');
+        btn.textContent = 'Bağlan';
+        btn.onclick = () => createOffer(id);
+        const audio = document.createElement('audio');
+        audio.id = 'audio-' + id;
+        audio.autoplay = true;
+        div.appendChild(btn);
+        div.appendChild(audio);
+        peerListDiv.appendChild(div);
+      });
+    }
+
+    function removePeer(id) {
+      if (pcMap[id]) pcMap[id].pc.close();
+      delete pcMap[id];
+      const el = document.getElementById('peer-' + id);
+      if (el) el.remove();
+    }
+
+    async function createPeerConnection(peerId) {
+      if (pcMap[peerId]) return pcMap[peerId];
+      const pc = new RTCPeerConnection();
+      pc.ontrack = (ev) => {
+        const audioEl = document.getElementById('audio-' + peerId);
+        if (audioEl) audioEl.srcObject = ev.streams[0];
+      };
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) sendTo(peerId, 'ice-candidate', ev.candidate);
+      };
+      localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+      pcMap[peerId] = { pc };
+      return pcMap[peerId];
+    }
+
+    async function createOffer(peerId) {
+      const entry = await createPeerConnection(peerId);
+      const pc = entry.pc;
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendTo(peerId, 'offer', offer);
+    }
+
+    async function handleSignalingMessage(from, type, payload) {
+      const entry = await createPeerConnection(from);
+      const pc = entry.pc;
+      if (type === 'offer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(payload));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        sendTo(from, 'answer', answer);
+      } else if (type === 'answer') {
+        await pc.setRemoteDescription(new RTCSessionDescription(payload));
+      } else if (type === 'ice-candidate') {
+        try { await pc.addIceCandidate(new RTCIceCandidate(payload)); } catch {}
+      }
+    }
+  </script>
+</body>
+</html>
